@@ -68,6 +68,41 @@ public class TestPacsRequestServices {
     }
 
     @Test
+    public void testQueuedRequestIsFoundByStudyAndProject() {
+        final QueuedPacsRequest request = getRandomQueuedPacsRequest(getPacs());
+        request.setStudyInstanceUid("1.2.3");
+        request.setXnatProject("A");
+        request.setStatus(PROCESSING_STATUS_TEXT);
+        _queuedPacsRequestService.create(request);
+
+        assertThat(_queuedPacsRequestService.exists("studyInstanceUid", "1.2.3", "xnatProject", "A")).isTrue();
+        assertThat(_queuedPacsRequestService.exists("studyInstanceUid", "1.2.3", "xnatProject", "B")).isFalse();
+        assertThat(_queuedPacsRequestService.exists("studyInstanceUid", "1.2.4", "xnatProject", "A")).isFalse();
+    }
+
+    @Test
+    public void testExecutedRequestIsMatchedToTheTimeItRan() {
+        final Date started = new Date();
+        final ExecutedPacsRequest request = getRandomExecutedPacsRequest(getPacs());
+        request.setStudyInstanceUid("1.2.3");
+        request.setXnatProject("A");
+        request.setUsername("someone");
+        request.setExecutedTime(started);
+        _executedPacsRequestService.create(request);
+        request.setStatus(FAILED_STATUS_TEXT);
+        _executedPacsRequestService.update(request);
+        final Date ended = _executedPacsRequestService.retrieve(request.getId()).getTimestamp();
+
+        assertThat(_executedPacsRequestService.wasExecuting("1.2.3", "A", "someone", started)).isTrue();
+        assertThat(_executedPacsRequestService.wasExecuting("1.2.3", "A", "someone", ended)).isTrue();
+        assertThat(_executedPacsRequestService.wasExecuting("1.2.3", "A", "someone", new Date(started.getTime() - 1))).isFalse();
+        assertThat(_executedPacsRequestService.wasExecuting("1.2.3", "A", "someone", new Date(ended.getTime() + 1))).isFalse();
+        assertThat(_executedPacsRequestService.wasExecuting("1.2.3", "A", "someone else", started)).isFalse();
+        assertThat(_executedPacsRequestService.wasExecuting("1.2.3", "B", "someone", started)).isFalse();
+        assertThat(_executedPacsRequestService.wasExecuting("1.2.4", "A", "someone", started)).isFalse();
+    }
+
+    @Test
     public void testPaging() {
         final List<Pacs> pacs = getPacs();
         final List<QueuedPacsRequest> queuedRequests = IntStream.range(0, NUM_QUEUED_REQUESTS).boxed().map(index -> _queuedPacsRequestService.create(getRandomQueuedPacsRequest(pacs))).collect(Collectors.toList());

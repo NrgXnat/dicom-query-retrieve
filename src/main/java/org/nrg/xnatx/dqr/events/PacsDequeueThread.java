@@ -46,6 +46,7 @@ import org.nrg.xnatx.dqr.domain.entities.ExecutedPacsRequest;
 import org.nrg.xnatx.dqr.domain.entities.PacsAvailability;
 import org.nrg.xnatx.dqr.domain.entities.PacsRequest;
 import org.nrg.xnatx.dqr.domain.entities.QueuedPacsRequest;
+import org.nrg.xnatx.dqr.exceptions.StudyRoutedToOtherProjectException;
 import org.nrg.xnatx.dqr.preferences.DqrPreferences;
 import org.nrg.xnatx.dqr.services.*;
 
@@ -196,14 +197,21 @@ public class PacsDequeueThread extends AbstractXnatRunnable {
                     pacsRequest.setErrorMessage(rootCause != null ? rootCause.getMessage() : e.getMessage());
                     _executedPacsRequestService.update(pacsRequest);
 
+                    // Nothing was requested from the PACS if the study is routed to another project, so a session in
+                    // the prearchive isn't left over from this request. Retrying would hold up the queue until that
+                    // routing is cleared, so the request fails straight away.
+                    final boolean routedElsewhere = e instanceof StudyRoutedToOtherProjectException;
+
                     // Remove any existing session data from prearchive
-                    deleteStudyDataFromPrearchive(studyInstanceUid, projectId);
+                    if (!routedElsewhere) {
+                        deleteStudyDataFromPrearchive(studyInstanceUid, projectId);
+                    }
 
                     final Integer attempts = Optional.ofNullable(request.getRetries()).orElse(0) + 1;
 
                     final Integer maxAttempts = Integer.parseInt(_dqrPreferences.getDqrMaxPacsRequestAttempts());
 
-                    if (attempts < maxAttempts){
+                    if (!routedElsewhere && attempts < maxAttempts){
                         log.debug("REQ {} - Retry request ({} of {} attempts)", request.getId(), attempts, maxAttempts);
 
                         //rollback to prior state
