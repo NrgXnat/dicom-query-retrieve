@@ -31,6 +31,9 @@ import javax.persistence.TemporalType;
 @NamedQueries({
         @NamedQuery(name = ExecutedPacsRequest.GET_BY_STUDY_INSTANCE_UID_AND_REQUEST_ID_ORDERED_BY_MOST_RECENT,
                 query = "SELECT r FROM ExecutedPacsRequest r WHERE r.studyInstanceUid = :studyInstanceUid AND r.requestId = :requestId ORDER BY r.executedTime DESC"),
+        // A request is saved just before it is executed, and updated when it ends or its images arrive
+        @NamedQuery(name = ExecutedPacsRequest.WAS_EXECUTING,
+                query = "SELECT (count(r.id) > 0) FROM ExecutedPacsRequest r WHERE r.studyInstanceUid = :studyInstanceUid AND r.xnatProject = :projectId AND r.username = :username AND r.executedTime <= :time AND r.timestamp >= :time"),
 })
 @NamedNativeQueries({
         @NamedNativeQuery(name = ExecutedPacsRequest.DELETE_SERIES_IDS_WITH_REQUEST_ID_AND_STATUS,
@@ -46,6 +49,7 @@ public class ExecutedPacsRequest extends PacsRequest {
     private static final long serialVersionUID = -2942642818163500573L;
 
     public static final String GET_BY_STUDY_INSTANCE_UID_AND_REQUEST_ID_ORDERED_BY_MOST_RECENT = "ExecutedPacsRequest.getByStudyInstanceUidAndRequestIdOrderedByMostRecent";
+    public static final String WAS_EXECUTING                                                  = "ExecutedPacsRequest.wasExecuting";
     public static final String DELETE_SERIES_IDS_WITH_REQUEST_ID_AND_STATUS                   = "ExecutedPacsRequest.deleteSeriesIdsWithRequestIdAndStatus";
     public static final String DELETE_ALL_WITH_REQUEST_ID_AND_STATUS                          = "ExecutedPacsRequest.deleteAllWithRequestIdAndStatus";
 

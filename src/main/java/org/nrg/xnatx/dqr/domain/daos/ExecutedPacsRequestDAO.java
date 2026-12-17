@@ -9,6 +9,7 @@
 
 package org.nrg.xnatx.dqr.domain.daos;
 
+import java.util.Date;
 import java.util.List;
 
 import org.hibernate.Query;
@@ -32,5 +33,15 @@ public class ExecutedPacsRequestDAO extends AbstractPacsRequestDAO<ExecutedPacsR
                 .setParameter("studyInstanceUid", studyInstanceUid);
         final List<ExecutedPacsRequest> list = GenericUtils.convertToTypedList(query.list(), ExecutedPacsRequest.class);
         return instance(list);
+    }
+
+    public boolean wasExecuting(final String studyInstanceUid, final String projectId, final String username, final Date time) {
+        final Object result = getSession().getNamedQuery(ExecutedPacsRequest.WAS_EXECUTING)
+                .setParameter("studyInstanceUid", studyInstanceUid)
+                .setParameter("projectId", projectId)
+                .setParameter("username", username)
+                .setTimestamp("time", time)
+                .uniqueResult();
+        return Boolean.TRUE.equals(result);
     }
 }

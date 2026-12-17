@@ -26,10 +26,12 @@ import org.nrg.xnatx.dqr.dicom.RetrieveLevel;
 import org.nrg.xnatx.dqr.domain.entities.ExecutedPacsRequest;
 import org.nrg.xnatx.dqr.domain.entities.Pacs;
 import org.nrg.xnatx.dqr.domain.entities.PacsAvailability;
+import org.nrg.xnatx.dqr.domain.entities.PacsRequest;
 import org.nrg.xnatx.dqr.domain.entities.QueuedPacsRequest;
 import org.nrg.xnatx.dqr.events.PacsDequeueThread;
 import org.nrg.xnatx.dqr.events.PacsThreads;
 import org.nrg.xnatx.dqr.exceptions.DqrException;
+import org.nrg.xnatx.dqr.exceptions.StudyRoutedToOtherProjectException;
 import org.nrg.xnatx.dqr.preferences.DqrPreferences;
 import org.nrg.xnatx.dqr.services.DicomQueryRetrieveService;
 import org.nrg.xnatx.dqr.services.ExecutedPacsRequestService;
@@ -273,6 +275,55 @@ class PacsDequeueThreadTest {
             prearcMock.verify(() -> PrearcDatabase.getSessionByUID(studyInstanceUid), times(1));
             prearcMock.verify(() -> PrearcDatabase.deleteSession(sessionDataTripleList), times(0));
         }
+    }
+
+    @Test
+    public void testStudyRoutedToOtherProject_noDeleteFromPrearc_noRetry() throws Exception {
+        final String studyInstanceUid = RandomStringUtils.randomAlphabetic(5);
+        final String username = RandomStringUtils.randomAlphabetic(5);
+        final String project = RandomStringUtils.randomAlphabetic(5);
+
+        when(pacsAvailabilityService.findAvailableNow(pacsId)).thenReturn(Optional.of(pacsAvailability));
+        when(pacsAvailability.getThreads()).thenReturn(1);
+        when(pacsAvailability.getUtilizationPercent()).thenReturn(100);
+        when(threads.isOversubscribed(pacsId, 1)).thenReturn(false);
+        when(primaryAdminUserProvider.get()).thenReturn(admin);
+        when(pacsService.retrieve(pacsId)).thenReturn(pacs);
+        when(dqrService.ping(admin, pacs)).thenReturn(true);
+        when(admin.getUsername()).thenReturn("admin");
+        when(dqrPreferences.getDqrMaxPacsRequestAttempts()).thenReturn("5");
+
+        final QueuedPacsRequest queuedPacsRequest = QueuedPacsRequest.builder()
+                .seriesIds(Collections.emptyList())
+                .studyInstanceUid(studyInstanceUid)
+                .xnatProject(project)
+                .username(username)
+                .build();
+        when(queuedPacsRequestService.getQueuedOrFailedForPacsOrderedByPriorityAndDate(pacsId))
+                .thenReturn(Collections.singletonList(queuedPacsRequest))
+                .thenReturn(Collections.emptyList());
+
+        doThrow(new StudyRoutedToOtherProjectException(studyInstanceUid, project))
+                .when(dqrService).importFromPacsRequest(any(ExecutedPacsRequest.class), eq(user));
+
+        try (MockedStatic<PrearcDatabase> prearcMock = mockStatic(PrearcDatabase.class);
+             MockedStatic<Users> usersMock = mockStatic(Users.class);
+             MockedStatic<PersistentWorkflowUtils> workflowUtilsMock = mockStatic(PersistentWorkflowUtils.class)) {
+            usersMock.when(() -> Users.getUser(username)).thenReturn(user);
+            workflowUtilsMock.when(() -> PersistentWorkflowUtils.buildOpenWorkflow(eq(user), any(), eq(studyInstanceUid), eq(project), any()))
+                    .thenReturn(workflow);
+
+            pacsDequeueThread.runTask();
+
+            // Nothing was retrieved, so whatever the project already has in the prearchive must be left alone
+            prearcMock.verifyNoInteractions();
+        }
+
+        // Four more attempts were allowed, but the request was closed as failed after the first one
+        assertThat(queuedPacsRequest.getRetries()).isNull();
+        verify(queuedPacsRequestService, times(1)).delete(queuedPacsRequest.getId());
+        verify(executedPacsRequestService, times(1)).update(argThat(request -> PacsRequest.FAILED_STATUS_TEXT.equals(request.getStatus())
+                                                                              && request.getErrorMessage().contains("is set to file it in another project")));
     }
 
     @Test

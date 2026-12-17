@@ -17,6 +17,8 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Date;
+
 /**
  * Created by mike on 1/19/18.
  */
@@ -36,5 +38,10 @@ public class HibernateExecutedPacsRequestService extends AbstractHibernatePacsRe
     @Override
     public ExecutedPacsRequest getMostRecentForRequestIdAndStudyInstanceUid(String requestId, String studyInstanceUid) {
         return getDao().getByRequestIdAndStudyInstanceUidOrderedByMostRecent(requestId, studyInstanceUid);
+    }
+
+    @Override
+    public boolean wasExecuting(final String studyInstanceUid, final String projectId, final String username, final Date time) {
+        return getDao().wasExecuting(studyInstanceUid, projectId, username, time);
     }
 }

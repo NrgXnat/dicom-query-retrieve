@@ -28,6 +28,7 @@ import org.nrg.framework.constants.Scope;
 import org.nrg.xapi.exceptions.DataFormatException;
 import org.nrg.xapi.exceptions.InitializationException;
 import org.nrg.xapi.exceptions.NotFoundException;
+import org.nrg.xdat.entities.StudyRouting;
 import org.nrg.xdat.om.XnatImagescandata;
 import org.nrg.xdat.om.XnatImagesessiondata;
 import org.nrg.xdat.om.XnatMrsessiondata;
@@ -39,8 +40,10 @@ import org.nrg.xft.event.persist.PersistentWorkflowI;
 import org.nrg.xft.event.persist.PersistentWorkflowUtils;
 import org.nrg.xft.security.UserI;
 import org.nrg.xft.utils.FileUtils;
+import org.nrg.xnat.archive.services.DirectArchiveSessionHibernateService;
 import org.nrg.xnat.entities.ArchiveProcessorInstance;
 import org.nrg.xnat.helpers.editscript.DicomEdit;
+import org.nrg.xnat.helpers.prearchive.PrearcDatabase;
 import org.nrg.xnat.processor.services.ArchiveProcessorInstanceService;
 import org.nrg.xnatx.dqr.dicom.RetrieveLevel;
 import org.nrg.xnatx.dqr.dicom.command.cstore.CStoreFailureException;
@@ -63,9 +66,11 @@ import org.nrg.xnatx.dqr.exceptions.PacsException;
 import org.nrg.xnatx.dqr.exceptions.PacsNotFoundException;
 import org.nrg.xnatx.dqr.exceptions.PacsNotQueryableException;
 import org.nrg.xnatx.dqr.exceptions.PacsNotStorableException;
+import org.nrg.xnatx.dqr.exceptions.StudyRoutedToOtherProjectException;
 import org.nrg.xnatx.dqr.messaging.PacsSearchRequest;
 import org.nrg.xnatx.dqr.messaging.PacsSessionExportRequest;
 import org.nrg.xnatx.dqr.services.DicomQueryRetrieveService;
+import org.nrg.xnatx.dqr.services.ExecutedPacsRequestService;
 import org.nrg.xnatx.dqr.services.PacsClientRoutingService;
 import org.nrg.xnatx.dqr.services.PacsClientService;
 import org.nrg.xnatx.dqr.services.PacsService;
@@ -112,7 +117,9 @@ public class BasicDicomQueryRetrieveService implements DicomQueryRetrieveService
             final JmsTemplate jmsTemplate,
             final ArchiveProcessorInstanceService archiveProcessorInstanceService,
             final XnatUserProvider primaryAdminUserProvider,
-            final PacsClientRoutingService pacsClientRoutingService
+            final PacsClientRoutingService pacsClientRoutingService,
+            final ExecutedPacsRequestService executedPacsRequestService,
+            final DirectArchiveSessionHibernateService directArchiveSessionService
     ) {
         _dicomSCPManager                 = dicomSCPManager;
         _queuedPacsRequestService        = queuedPacsRequestService;
@@ -124,6 +131,8 @@ public class BasicDicomQueryRetrieveService implements DicomQueryRetrieveService
         _xnatUserProvider                = primaryAdminUserProvider;
         _searchCache                     = new HashMap<>();
         _pacsClientRoutingService        = pacsClientRoutingService;
+        _executedPacsRequestService      = executedPacsRequestService;
+        _directArchiveSessionService     = directArchiveSessionService;
     }
 
     /**
@@ -620,21 +629,76 @@ public class BasicDicomQueryRetrieveService implements DicomQueryRetrieveService
         }
     }
 
-    protected Study assignStudyToProject(final String projectId, final String studyInstanceUid, final String username) {
+    protected Study assignStudyToProject(final String projectId, final String studyInstanceUid, final String username) throws DqrException {
         return assignStudyToProject(projectId, studyInstanceUid, null, null, username);
     }
 
     protected Study assignStudyToProject(final String projectId, final String studyInstanceUid,
                                           final String subjectLabel, final String experimentLabel,
-                                          final String username) {
+                                          final String username) throws DqrException {
         if (!StringUtils.isBlank(projectId)) {
             log.debug("Assigning study instance UID {} to project {} (subject={}, experiment={})",
                     studyInstanceUid, projectId, subjectLabel, experimentLabel);
-            _studyRoutingService.assign(studyInstanceUid, projectId, subjectLabel, experimentLabel, username);
+            routeStudyToProject(projectId, studyInstanceUid, subjectLabel, experimentLabel, username);
             return new Study(projectId, studyInstanceUid);
         } else {
             log.debug("No project assignment specified for study instance UID {}, may be registered as Unassigned", studyInstanceUid);
             return new Study(studyInstanceUid);
+        }
+    }
+
+    /**
+     * Routes a study to a project. XNAT keeps one routing per study and doesn't replace an existing
+     * one, but a request that never delivered anything leaves its routing behind. A routing to another
+     * project is therefore replaced if it is such a leftover. Any other is left alone and this fails, as
+     * the incoming images would be filed in the wrong project.
+     */
+    private void routeStudyToProject(final String projectId, final String studyInstanceUid,
+                                     final String subjectLabel, final String experimentLabel,
+                                     final String username) throws DqrException {
+        // Each PACS has its own dequeue threads, so two projects can get here with the same study
+        synchronized (STUDY_ROUTING_LOCK) {
+            if (_studyRoutingService.assign(studyInstanceUid, projectId, subjectLabel, experimentLabel, username)) {
+                return;
+            }
+
+            final StudyRouting existing = _studyRoutingService.getStudyRouting(studyInstanceUid);
+            if (existing != null) {
+                if (StringUtils.equals(projectId, existing.getProjectId())) {
+                    return;
+                }
+                if (!isLeftByFinishedRequest(existing)) {
+                    log.warn("Study {} can't be routed to project {}, it is routed to project {}", studyInstanceUid, projectId, existing.getProjectId());
+                    throw new StudyRoutedToOtherProjectException(studyInstanceUid, projectId);
+                }
+                log.info("Study {} is still routed to project {} by a request that has finished, routing it to project {} instead", studyInstanceUid, existing.getProjectId(), projectId);
+                _studyRoutingService.close(studyInstanceUid);
+            }
+
+            if (!_studyRoutingService.assign(studyInstanceUid, projectId, subjectLabel, experimentLabel, username)) {
+                throw new DqrException("Could not route study " + studyInstanceUid + " to project " + projectId);
+            }
+        }
+    }
+
+    /**
+     * Indicates whether a routing was made by a PACS request, rather than through the XNAT API or by
+     * another plugin, and is no longer needed. It is needed while the project has a request for the study
+     * in the queue, or a session for it that hasn't been archived yet: XNAT clears the routing then.
+     */
+    private boolean isLeftByFinishedRequest(final StudyRouting routing) throws DqrException {
+        final String projectId        = routing.getProjectId();
+        final String studyInstanceUid = routing.getStudyInstanceUid();
+        if (!_executedPacsRequestService.wasExecuting(studyInstanceUid, projectId, routing.getUserId(), routing.getCreated())
+            || _queuedPacsRequestService.exists("studyInstanceUid", studyInstanceUid, "xnatProject", projectId)
+            || _directArchiveSessionService.exists("tag", studyInstanceUid, "project", projectId)) {
+            return false;
+        }
+        try {
+            return PrearcDatabase.getSessionByUID(studyInstanceUid).stream()
+                    .noneMatch(session -> StringUtils.equals(projectId, session.getProject()));
+        } catch (Exception e) {
+            throw new DqrException("Could not check the prearchive for study " + studyInstanceUid, e);
         }
     }
 
@@ -1042,6 +1106,7 @@ public class BasicDicomQueryRetrieveService implements DicomQueryRetrieveService
         private List<String> row;
     }
 
+    private static final Object                STUDY_ROUTING_LOCK = new Object();
     private static final String                CLEAR_SIGNIFIER    = "\"\"";
     private static final String                CLEAR_SIGNIFIER_3X = CLEAR_SIGNIFIER + CLEAR_SIGNIFIER + CLEAR_SIGNIFIER;
     private static final Map<String, String>   HEADER_TO_TAG_MAP  = Stream.of(new String[][]{{"Relabel Accession Number", "(0008,0050)"},
@@ -1069,4 +1134,6 @@ public class BasicDicomQueryRetrieveService implements DicomQueryRetrieveService
     private final XnatUserProvider                                                           _xnatUserProvider;
     private final Map<UUID, Pair<PacsSearchRequest, Map<String, PacsSearchResults<Series>>>> _searchCache;
     private final PacsClientRoutingService                                                   _pacsClientRoutingService;
+    private final ExecutedPacsRequestService                                                 _executedPacsRequestService;
+    private final DirectArchiveSessionHibernateService                                       _directArchiveSessionService;
 }

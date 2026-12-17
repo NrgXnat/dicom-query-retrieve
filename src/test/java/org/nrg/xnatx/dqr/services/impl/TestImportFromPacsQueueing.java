@@ -15,6 +15,7 @@ import org.nrg.dcm.scp.DicomSCPManager;
 import org.nrg.xdat.security.user.XnatUserProvider;
 import org.nrg.xdat.services.StudyRoutingService;
 import org.nrg.xft.security.UserI;
+import org.nrg.xnat.archive.services.DirectArchiveSessionHibernateService;
 import org.nrg.xnat.processor.services.ArchiveProcessorInstanceService;
 import org.nrg.xnatx.dqr.dicom.RetrieveLevel;
 import org.nrg.xnatx.dqr.domain.DqrPersonName;
@@ -27,6 +28,7 @@ import org.nrg.xnatx.dqr.dto.PacsImportRequest;
 import org.nrg.xnatx.dqr.dto.PacsSearchCriteria;
 import org.nrg.xnatx.dqr.dto.PacsSearchResults;
 import org.nrg.xnatx.dqr.dto.StudyImportInformation;
+import org.nrg.xnatx.dqr.services.ExecutedPacsRequestService;
 import org.nrg.xnatx.dqr.services.PacsClientRoutingService;
 import org.nrg.xnatx.dqr.services.PacsClientService;
 import org.nrg.xnatx.dqr.services.PacsService;
@@ -77,6 +79,8 @@ class TestImportFromPacsQueueing {
     @Mock private XnatUserProvider                userProvider;
     @Mock private PacsClientRoutingService        pacsClientRoutingService;
     @Mock private PacsClientService               pacsClientService;
+    @Mock private ExecutedPacsRequestService      executedPacsRequestService;
+    @Mock private DirectArchiveSessionHibernateService directArchiveSessionService;
     @Mock private UserI                           user;
 
     private BasicDicomQueryRetrieveService service;
@@ -94,7 +98,7 @@ class TestImportFromPacsQueueing {
 
         service = new BasicDicomQueryRetrieveService(dicomSCPManager, queuedPacsRequestService, configService,
                 studyRoutingService, pacsService, jmsTemplate, archiveProcessorInstanceService, userProvider,
-                pacsClientRoutingService);
+                pacsClientRoutingService, executedPacsRequestService, directArchiveSessionService);
     }
 
     @Test
