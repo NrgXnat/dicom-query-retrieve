@@ -542,8 +542,11 @@ var XNAT = getObject(XNAT || {});
                     pingFailure(true);
                 });
 
-            // When they select a PACS, also update the SCP receiver selector
-            dqr.initReceivers.updateForPacs(dqr.pacsObj[pacsId]);
+            // When they select a PACS, also update the SCP receiver selector. If the receivers
+            // haven't loaded yet, this is done for the selected PACS when they have.
+            if (isFunction(dqr.initReceivers.updateForPacs)) {
+                dqr.initReceivers.updateForPacs(dqr.pacsObj[pacsId]);
+            }
         }
 
         function confirmChangePacsAndResetSearch(){
